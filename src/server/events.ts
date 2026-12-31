@@ -3,7 +3,9 @@ import type { Access, People } from './core.ts';
 import type { Db } from './db.ts';
 import type { Event, Pages } from './pages.ts';
 
-interface Stream { res: ServerResponse; user: string; session: string }
+/** Where the news goes: an answer that never ends, or a socket for connections that hold such answers back. */
+export type Pipe = Pick<ServerResponse, 'writableLength'> & { write(text: string): unknown; end(): unknown; destroy(): unknown; on(event: 'close', run: () => void): unknown };
+interface Stream { res: Pipe; user: string; session: string }
 type Reach = ReturnType<Access['reach']>;
 /** One thing to tell people. `who` says which wording someone gets, or nothing if it is not for them. */
 interface Message { who: (r: Reach, user: string) => string; text: (wording: string) => string }
@@ -27,7 +29,7 @@ export class Events {
     this.pulse.unref();
   }
 
-  add(res: ServerResponse, user: string, session: string) {
+  add(res: Pipe, user: string, session: string) {
     const s: Stream = { res, user, session };
     this.streams.add(s);
     res.on('close', () => this.streams.delete(s));

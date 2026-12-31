@@ -4,7 +4,7 @@ import { type Db, LIST, marks, newId } from './db.ts';
 import { type Live, MAX_BODY, type SaveOptions } from './live.ts';
 import { Search } from './search.ts';
 import { Versions } from './versions.ts';
-import { type Fresh, freshness, pageLinks } from '../shared/text.ts';
+import { type Fresh, freshness, pageLinks, withoutCode } from '../shared/text.ts';
 
 /** Something changed that open browsers may be showing. Who is told is worked out at the moment of telling, because that can change too. */
 export type Event =
@@ -25,6 +25,16 @@ const PERSON = (alias: string, col: string) => `(SELECT json_object('id', u.id, 
 const person = (json: string | null) => (json ? JSON.parse(json) as { id: string; name: string; color: string } : null);
 const NODE = 'id, parent_id, position, title, icon, review_days, checked_at, created_at, is_template, closed, guard';
 const node = (p: any, now: number): TreeNode => ({ id: p.id, parent: p.parent_id, at: p.position, title: p.title, icon: p.icon, fresh: freshness(p, now).state, template: !!p.is_template, closed: p.closed });
+
+/** Fills {{date}} and {{name}} in a template, leaving code as it is. The date is in the person's language and time zone. */
+function fillTemplate(body: string, name: string, locale?: string, timeZone?: string): string {
+  let date: string;
+  try { date = new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeZone }).format(new Date()); }
+  catch { date = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(new Date()); }
+  let out = ''; let at = 0;
+  for (const m of withoutCode(body).matchAll(/\{\{ ?(date|name) ?\}\}/g)) { out += body.slice(at, m.index) + (m[1] === 'date' ? date : name); at = m.index + m[0].length; }
+  return out + body.slice(at);
+}
 
 export class Pages {
   emit: (e: Event) => void = () => {};
@@ -51,7 +61,7 @@ export class Pages {
     live.onSaved = (id, body, by, opts) => this.saved(id, body, by, opts);
     live.onClosed = (id) => this.finder.settled(id);
     live.onPresence = (id) => this.emit({ type: 'presence', page: id });
-    this.finder.soon();
+    this.finder.start();
   }
   stop() { this.versions.stop(); this.finder.stop(); this.storeVisits(); }
 
@@ -143,15 +153,21 @@ export class Pages {
   }
 
   private linkedFrom(actor: Actor, page: PageRow) {
-    const can = this.access.filter(actor.user);
-    return this.db.all<any>(`SELECT p.id, p.title, p.icon FROM (SELECT from_id FROM links WHERE to_id = ? UNION SELECT from_id FROM links WHERE to_id IS NULL AND to_title = ? COLLATE NOCASE) l CROSS JOIN pages p ON p.id = l.from_id
-      WHERE p.id <> ? AND p.trashed_at IS NULL AND ${can.sql} ORDER BY p.title LIMIT 50`, page.id, page.title, page.id, ...can.args);
+    const [can, x] = [this.access.filter(actor.user), this.access.filter(actor.user, 1, 'x')];
+    // [[C# guide]] belongs to the page with that title. Only when there is none, it belongs to the page "C".
+    return this.db.all<any>(`SELECT p.id, p.title, p.icon FROM (SELECT from_id FROM links WHERE to_id = ? UNION SELECT from_id FROM links WHERE to_id IS NULL AND whole = ? COLLATE NOCASE
+        UNION SELECT k.from_id FROM links k WHERE k.to_id IS NULL AND k.to_title = ? COLLATE NOCASE AND (k.whole IS NULL OR NOT EXISTS (SELECT 1 FROM pages x WHERE x.title = k.whole COLLATE NOCASE AND x.trashed_at IS NULL AND ${unindexed(x.sql, 'x')}))) l CROSS JOIN pages p ON p.id = l.from_id
+      WHERE p.id <> ? AND p.trashed_at IS NULL AND ${can.sql} ORDER BY p.title LIMIT 50`, page.id, page.title, page.title, ...x.args, page.id, ...can.args);
   }
 
   /** Where each [[Page title]] in this page leads, for this reader. */
   private wikiLinks(actor: Actor, space: string, body: string): Record<string, string | null> {
     const out: Record<string, string | null> = {};
-    if (body.includes('[[')) for (const l of pageLinks(body)) if (l.title) out[l.title.toLowerCase()] = this.byTitle(actor, l.title, space)?.id ?? null;
+    if (body.includes('[[')) for (const l of pageLinks(body)) {
+      const whole = l.whole && this.byTitle(actor, l.whole, space);
+      if (whole) out[l.whole!.toLowerCase()] = whole.id;
+      else if (l.title) out[l.title.toLowerCase()] = this.byTitle(actor, l.title, space)?.id ?? null;
+    }
     return out;
   }
 
@@ -184,7 +200,9 @@ export class Pages {
   map(actor: Actor, spaceId: string) {
     const pages = this.tree(actor, spaceId).slice(0, 1500).map((p) => ({ id: p.id, title: p.title, icon: p.icon, parent: p.parent }));
     const here = new Set(pages.map((p) => p.id));
-    const links = this.db.all<any>(`SELECT DISTINCT l.from_id a, coalesce(l.to_id, t.id) b FROM pages p CROSS JOIN links l ON l.from_id = p.id LEFT JOIN pages t ON l.to_id IS NULL AND t.title = l.to_title COLLATE NOCASE AND +t.space_id = p.space_id AND t.trashed_at IS NULL
+    const links = this.db.all<any>(`SELECT DISTINCT l.from_id a, coalesce(l.to_id, w.id, t.id) b FROM pages p CROSS JOIN links l ON l.from_id = p.id
+      LEFT JOIN pages w ON l.to_id IS NULL AND w.title = l.whole COLLATE NOCASE AND +w.space_id = p.space_id AND w.trashed_at IS NULL
+      LEFT JOIN pages t ON l.to_id IS NULL AND t.title = l.to_title COLLATE NOCASE AND +t.space_id = p.space_id AND t.trashed_at IS NULL
       WHERE p.space_id = ? AND p.trashed_at IS NULL`, spaceId).filter((l) => l.b);
     return { pages, links: links.filter((l) => here.has(l.a) && here.has(l.b) && l.a !== l.b) };
   }
@@ -238,19 +256,19 @@ export class Pages {
         UNION ALL
         SELECT l.from_id, 'a deleted page' FROM gone g CROSS JOIN links l ON l.to_id = g.id
         UNION ALL
-        SELECT l.from_id, l.to_title FROM links l WHERE l.to_id IS NULL AND NOT EXISTS (SELECT 1 FROM pages x WHERE x.title = l.to_title COLLATE NOCASE AND x.trashed_at IS NULL AND ${unindexed(x.sql, 'x')})
+        SELECT l.from_id, l.to_title FROM links l WHERE l.to_id IS NULL AND l.to_title <> '' AND NOT EXISTS (SELECT 1 FROM pages x WHERE x.title COLLATE NOCASE IN (l.to_title, l.whole) AND x.trashed_at IS NULL AND ${unindexed(x.sql, 'x')}) GROUP BY l.from_id, l.to_title COLLATE NOCASE
       ) m CROSS JOIN pages p ON p.id = m.from_id JOIN spaces s ON s.id = p.space_id WHERE p.trashed_at IS NULL AND ${unindexed(from.sql)} GROUP BY p.id ORDER BY p.title LIMIT 100`, ...to.args, ...x.args, ...from.args)
       .map((b) => ({ ...b, missing: JSON.parse(b.missing) as string[] }));
   }
 
   // ---------- writing ----------
 
-  create(actor: Actor, input: { space: string; parent?: string | null; title?: unknown; body?: string; icon?: string; from?: string; template?: boolean; files?: (page: string, body: string) => string }): string {
+  create(actor: Actor, input: { space: string; parent?: string | null; title?: unknown; body?: string; icon?: string; from?: string; fromTemplate?: boolean; locale?: string; timeZone?: string; template?: boolean; files?: (page: string, body: string) => string }): string {
     // Someone who may edit one page in a space they can otherwise only read may also add pages inside it.
     const above = input.parent ? this.access.page(actor, input.parent, 2) : null;
     if (above) { if (above.space_id !== input.space) throw new Fail(400, 'The parent page is in a different space.'); } else this.access.needSpace(actor, input.space, 2);
     let { body = '', icon = '' } = input;
-    if (input.from) { const t = this.access.page(actor, input.from); body = this.live.text(t.id); icon ||= t.icon; }
+    if (input.from) { const t = this.access.page(actor, input.from); body = this.live.text(t.id); icon ||= t.icon; if (input.fromTemplate && t.is_template) body = fillTemplate(body, actor.user.name, input.locale, input.timeZone); }
     if (body.length > MAX_BODY) throw new Fail(413, 'That page is too long. Split it into smaller pages.');
     const title = cleanTitle(input.title ?? '');
     const id = newId();
@@ -654,7 +672,7 @@ export class Pages {
     const id = newId();
     this.db.run('INSERT INTO comments (id, page_id, thread_id, user_id, body, quote, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, pageId, input.thread ?? null, actor.user.id, body, String(input.quote ?? '').slice(0, 500), Date.now());
     const told = new Set<string>([actor.user.id]);
-    const tell = (userId: string | null, kind: string) => { if (userId && !told.has(userId) && this.canOpen(userId, page)) { told.add(userId); this.tell(userId, kind, pageId, actor.user.id); } };
+    const tell = (userId: string | null, kind: string) => { if (userId && !told.has(userId) && this.canOpen(userId, page)) { told.add(userId); this.tell(userId, kind, pageId, actor.user.id, id); } };
     for (const u of this.mentioned(body)) tell(u, 'mention');
     if (input.thread) for (const c of this.db.all<{ user_id: string }>('SELECT DISTINCT user_id FROM comments WHERE id = ? OR thread_id = ?', input.thread, input.thread)) tell(c.user_id, 'reply');
     tell(page.owner_id ?? page.created_by, 'comment');
@@ -684,31 +702,40 @@ export class Pages {
     this.emit({ type: 'comments', page: page.id });
   }
   changeComment(actor: Actor, id: string, input: { body?: unknown; resolved?: boolean } | null) {
-    const c = this.db.get<any>('SELECT id, page_id, user_id, thread_id FROM comments WHERE id = ?', id);
-    if (!c) throw notFound('That comment');
-    const page = this.access.page(actor, c.page_id);
-    if (actor.scope !== 'full') throw new Fail(403, 'Access keys cannot change comments.');
-    const mine = c.user_id === actor.user.id;
-    const level = this.access.level(actor.user, page);
-    if (input === null) {
-      if (!mine && level < 3) throw new Fail(403, 'You can only delete your own comments.');
-      this.db.run('DELETE FROM comments WHERE id = ?', id);
-    } else {
-      if (input.body !== undefined) {
-        if (!mine) throw new Fail(403, 'You can only edit your own comments.');
-        this.db.run('UPDATE comments SET body = ?, edited_at = ? WHERE id = ?', goodText(input.body, 'Comment', 10_000), Date.now(), id);
+    this.db.tx(() => {
+      const c = this.db.get<{ page_id: string; user_id: string | null; thread_id: string | null }>('SELECT page_id, user_id, thread_id FROM comments WHERE id = ?', id);
+      if (!c) throw notFound('That comment');
+      const page = this.access.page(actor, c.page_id);
+      if (actor.scope !== 'full') throw new Fail(403, 'Access keys cannot change comments.');
+      const mine = c.user_id === actor.user.id;
+      const level = this.access.level(actor.user, page);
+      if (input === null) {
+        if (!mine && level < 3) throw new Fail(403, 'You can only delete your own comments.');
+        this.db.run('DELETE FROM comments WHERE id = ?', id);
+      } else {
+        if (input.body !== undefined) {
+          if (!mine) throw new Fail(403, 'You can only edit your own comments.');
+          const body = goodText(input.body, 'Comment', 10_000);
+          const previous = this.db.get<{ body: string }>('SELECT body FROM comments WHERE id = ?', id)!.body;
+          const before = new Set(this.mentioned(previous));
+          this.db.run('UPDATE comments SET body = ?, edited_at = ? WHERE id = ?', body, Date.now(), id);
+          for (const u of this.mentioned(body)) {
+            if (u !== actor.user.id && !before.has(u) && this.canOpen(u, page)) this.tell(u, 'mention', page.id, actor.user.id, id);
+          }
+        }
+        if (input.resolved !== undefined) {
+          if (!mine && level < 2) throw new Fail(403, 'Only people who can edit this page can resolve comments.');
+          this.db.run('UPDATE comments SET resolved = ? WHERE id = ?', input.resolved ? 1 : 0, c.thread_id ?? id);
+        }
       }
-      if (input.resolved !== undefined) {
-        if (!mine && level < 2) throw new Fail(403, 'Only people who can edit this page can resolve comments.');
-        this.db.run('UPDATE comments SET resolved = ? WHERE id = ?', input.resolved ? 1 : 0, c.thread_id ?? id);
-      }
-    }
-    this.emit({ type: 'comments', page: page.id });
+      this.emit({ type: 'comments', page: page.id });
+    });
   }
 
-  tell(userId: string, kind: string, pageId: string, actorId: string | null) {
-    this.db.run('INSERT INTO notices (user_id, kind, page_id, actor_id, at) VALUES (?, ?, ?, ?, ?)', userId, kind, pageId, actorId, Date.now());
-    this.emit({ type: 'notices', user: userId });
+  tell(userId: string, kind: string, pageId: string, actorId: string | null, commentId: string | null = null) {
+    const { changes } = this.db.run(`INSERT INTO notices (user_id, kind, page_id, actor_id, at, comment_id) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(comment_id, user_id) WHERE comment_id IS NOT NULL DO NOTHING`, userId, kind, pageId, actorId, Date.now(), commentId);
+    if (changes) this.emit({ type: 'notices', user: userId });
   }
   notices(user: User) {
     const can = this.access.filter(user);

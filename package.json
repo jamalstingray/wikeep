@@ -1,6 +1,6 @@
 {
   "name": "wikeep",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A team wiki that runs as one small program. Write together live, search in any language, and let AI suggest edits you approve.",
   "keywords": [
     "wiki",
@@ -28,14 +28,14 @@
   ],
   "type": "module",
   "bin": {
-    "wikeep": "dist/wikeep.js"
+    "wikeep": "dist/start.cjs"
   },
   "files": [
     "dist",
     "THIRD-PARTY-LICENSES.txt"
   ],
   "engines": {
-    "node": ">=22.16"
+    "node": ">=18"
   },
   "scripts": {
     "build": "node build.mjs",

@@ -1,0 +1,31 @@
+// Installs the packed Wikeep with an older Node.js and starts it the way people do: node test/older-node.mjs, after npm pack.
+import assert from 'node:assert/strict';
+import { execSync, spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+const pack = resolve(`wikeep-${version}.tgz`);
+const dir = mkdtempSync(join(tmpdir(), 'wk old ü-'));
+const env = { ...process.env, LOCALAPPDATA: join(dir, 'cache'), XDG_CACHE_HOME: join(dir, 'cache') };
+writeFileSync(join(dir, 'package.json'), '{"private":true}');
+execSync(`npm install --no-audit --no-fund "${pack}"`, { cwd: dir, stdio: 'inherit' });
+const run = () => { const from = Date.now(); const out = execSync('npx --no-install wikeep --version', { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim(); return [out, Date.now() - from]; };
+assert.equal(run()[0], version);
+const p = spawn(process.execPath, [join(dir, 'node_modules/wikeep/dist/start.cjs'), '--port', '4813', '--data', join(dir, 'data')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+let out = '';
+let err = '';
+p.stdout.on('data', (d) => { out += d; });
+p.stderr.on('data', (d) => { err += d; });
+for (let i = 0; i < 100 && !/setup|Open/.test(out); i++) await new Promise((r) => setTimeout(r, 200));
+assert.match(out, /is running/, err);
+assert.ok(!err.includes('Getting Node.js'), 'it is fetched only once');
+assert.equal((await fetch('http://127.0.0.1:4813/healthz')).status, 200);
+const gone = new Promise((r) => p.once('exit', r));
+if (process.platform === 'win32') execSync(`taskkill /pid ${p.pid} /t /f`); else p.kill('SIGTERM');
+await gone;
+await new Promise((r) => setTimeout(r, 500));
+await assert.rejects(fetch('http://127.0.0.1:4813/healthz'), 'the wiki stops with its command');
+rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+console.log(`Wikeep ${version} starts from Node.js ${process.versions.node}`);

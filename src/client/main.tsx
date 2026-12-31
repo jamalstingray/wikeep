@@ -7,7 +7,8 @@ import { go, listen, loadMe, state, stopListening, t, toast, use } from './lib.t
 import { PageView } from './page.tsx';
 import { Notices, Sidebar, Trash, openPalette } from './shell.tsx';
 import { Insights, Tasks, addBuiltIn } from './work.tsx';
-import { Address, Care, Home, Join, Login, MustTwoStep, Reset, Settings, Setup, Shared, SmallBar, SpaceScreen, applyTheme } from './screens.tsx';
+import { Address, Care, Home, Join, Login, MustTwoStep, Reset, Settings, Setup, Shared, SmallBar, SpaceScreen } from './screens.tsx';
+import { applyTheme } from './looks.ts';
 import { Ask, LinkMap, PersonScreen, Present, Print } from './tools.tsx';
 import { Overlay, Toast, close } from './ui.tsx';
 

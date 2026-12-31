@@ -55,12 +55,37 @@ try {
     assert.equal(await olga.locator('.prose table tbody tr').count(), 4);
     await shot(olga, 'page');
   });
-  await step('writes a page, and it saves by itself', async () => {
+  await step('formats selected text with the keyboard and the mouse', async () => {
     await olga.getByRole('button', { name: 'Add a page to Team' }).click({ force: true });
     await olga.getByLabel('Page title').fill('Release checklist');
     await olga.getByLabel('Page title').press('Enter');
-    await olga.locator('.cm-content').waitFor();
-    await olga.locator('.cm-content').click();
+    const editor = olga.locator('.cm-content');
+    await editor.click();
+    const tabMode = process.platform === 'darwin' ? 'Shift+Alt+m' : 'Control+m'; // Let Tab move focus instead of indenting in CodeMirror.
+    await olga.keyboard.press(tabMode);
+    const toolbar = olga.getByRole('toolbar', { name: 'Text style' });
+    const tools = [['Bold', '**word**'], ['Italic', '*word*'], ['Strikethrough', '~~word~~'], ['Code', '`word`'], ['Link', '[word](https://)']];
+    for (const action of ['Enter', 'Space', 'click']) {
+      for (const [i, [name, expected]] of tools.entries()) {
+        await olga.keyboard.insertText('word');
+        await olga.keyboard.press('ControlOrMeta+a');
+        const button = toolbar.getByRole('button', { name });
+        await button.waitFor();
+        if (action === 'click') await button.click();
+        else {
+          for (let n = 0; n <= i; n++) await olga.keyboard.press('Tab');
+          assert.ok(await button.evaluate((el) => el === document.activeElement), name);
+          await olga.keyboard.press(action);
+        }
+        await wait(async () => await editor.textContent() === expected, `${name} via ${action}`);
+        assert.equal(await olga.evaluate(() => getSelection().toString()), name === 'Link' ? 'https://' : 'word');
+        await olga.keyboard.press('ControlOrMeta+a');
+        await olga.keyboard.press('Backspace');
+      }
+    }
+    await olga.keyboard.press(tabMode);
+  });
+  await step('writes a page, and it saves by itself', async () => {
     await olga.keyboard.type('Read this **before** every release.\n\n');
     await olga.keyboard.type('/task');
     await olga.locator('.cm-tooltip-autocomplete').waitFor();
@@ -151,8 +176,16 @@ try {
   });
   await step('comments on selected words', async () => {
     await mia.getByRole('button', { name: 'Done' }).click();
-    await mia.locator('.prose p').first().dblclick();
-    await mia.locator('.bubble.one').click();
+    for (const action of ['Enter', 'Space', 'click']) {
+      await mia.locator('.selectable .prose').getByText('before', { exact: true }).dblclick();
+      const comment = mia.locator('.bubble.one');
+      await comment.waitFor();
+      if (action === 'click') await comment.click();
+      else await comment.press(action);
+      await comment.waitFor({ state: 'hidden' });
+      assert.equal(await mia.locator('.say blockquote').textContent(), 'before');
+      if (action !== 'click') await mia.getByRole('button', { name: 'Remove quote' }).click();
+    }
     await mia.getByRole('textbox', { name: 'Comment' }).fill('Is this right, @Olga Moreau?');
     await mia.getByRole('button', { name: 'Comment', exact: true }).click();
     await mia.locator('.thread').waitFor();
@@ -413,6 +446,18 @@ try {
     await olga.getByText('Record the demo').waitFor();
     await olga.locator('.plugin-block td', { hasText: '450' }).waitFor();
     if (shots) { await olga.setViewportSize({ width: 1380, height: 1900 }); await shot(olga, 'plugins'); await olga.setViewportSize({ width: 1380, height: 860 }); }
+  });
+  await step('marks people and tags on a board, and leaves email addresses alone', async () => {
+    const marked = await olga.evaluate(async () => {
+      const el = document.createElement('div');
+      const cards = ['Ask @Mia Tanaka, @mia tanaka and @Mia Tanakas', 'Mail mia@example.com, or @Mia Nobody', 'Learn C# for #launch_2 at 10#30', '(@Olga) #\u0909\u0924\u094d\u0924\u0930 @ #'];
+      (await import('/plugins/board/client.js')).default({ block: (_name, plugin) => plugin.draw(el, `# To do\n- ${cards.join('\n- ')}`) });
+      for (let i = 0; i < 50 && !el.innerHTML.includes('@Mia Tanaka<'); i++) await new Promise((r) => setTimeout(r, 100));
+      const got = [...el.querySelectorAll('.card')];
+      return { marks: got.map((c) => [...c.querySelectorAll('small')].map((s) => s.textContent)), same: got.every((c, i) => c.textContent === cards[i]) };
+    });
+    assert.deepEqual(marked.marks, [['@Mia Tanaka', '@mia tanaka', '@Mia'], ['@Mia'], ['#launch_2'], ['@Olga', '#\u0909\u0924\u094d\u0924\u0930']]);
+    assert.ok(marked.same, 'the text of a card stays as it was');
   });
   await step('keeps times in chart labels and colons in the title', async () => {
     const label = await olga.evaluate(async () => {
@@ -850,6 +895,44 @@ try {
     await olga.getByRole('heading', { name: 'Forgotten' }).waitFor();
     await shot(olga, 'insights');
   });
+  await step('has twelve looks', async () => {
+    await olga.goto(`${base}/settings`);
+    await olga.locator('.look').first().waitFor();
+    assert.equal(await olga.locator('.look').count(), 12);
+    await shot(olga, 'looks');
+    const seen = new Set();
+    for (const look of ['white', 'sand', 'rose', 'ocean', 'mint', 'black', 'night', 'dim', 'plum', 'forest']) {
+      await olga.locator('.look', { has: olga.locator(`xpath=self::*[@data-look="${look}"]`) }).click();
+      assert.equal(await olga.evaluate(() => document.documentElement.dataset.look), look);
+      await olga.goto(base);
+      await olga.locator('.side').waitFor();
+      seen.add(await olga.evaluate(() => `${getComputedStyle(document.body).backgroundColor} ${getComputedStyle(document.querySelector('.side')).backgroundColor}`));
+      await shot(olga, `look-${look}`);
+      await olga.goto(`${base}/settings`);
+    }
+    assert.equal(seen.size, 10, 'every look has its own colors');
+    await olga.getByLabel('Light or dark, same as this device').check();
+    assert.equal(await olga.evaluate(() => document.documentElement.dataset.look), undefined);
+    await olga.goto(`${base}/settings/people`);
+    await olga.getByRole('heading', { name: 'Who can reach the wiki' }).waitFor();
+    await olga.getByLabel(/^Public: the internet/).click();
+    await olga.getByText('winget install').waitFor();
+    await shot(olga, 'internet');
+  });
+  await step('hears the news over a socket, for connections that hold back long answers', async () => {
+    const two = await olga.context().newPage();
+    const sockets = [];
+    two.on('websocket', (x) => sockets.push(x.url()));
+    await two.addInitScript(() => localStorage.setItem('wk:news', JSON.stringify('socket')));
+    await two.goto(base);
+    await two.locator('.side .leaf').first().waitFor();
+    assert.ok(sockets.some((u) => u.endsWith('/api/stream')), 'the socket is used');
+    const { spaces } = await (await two.request.get(`${base}/api/me`)).json();
+    await send('/pages', { space: spaces[0].id, title: 'Heard over a socket' });
+    await two.locator('.side .leaf', { hasText: 'Heard over a socket' }).waitFor();
+    await two.evaluate(() => localStorage.removeItem('wk:news'));
+    await two.close();
+  });
   await step('moves in from Confluence and Notion', async () => {
     const { spaces } = await (await olga.request.get(`${base}/api/me`)).json();
     const space = spaces[0].id;
@@ -975,6 +1058,13 @@ try {
     const a = olga.locator('.paper a', { hasText: 'Notes in C:\\old\\' });
     await a.waitFor();
     assert.equal(await a.getAttribute('href'), `/p/${target}`);
+  });
+  await step('opens a page with a # in its title, and still leads to a heading', async () => {
+    const guide = await make('C# guide', 'Curly brackets.');
+    const handbook = await make('Handbook', '## Holidays');
+    await olga.goto(`${base}/p/${await make('Languages', '[[C# guide]] and [[Handbook#Holidays]] and [[Lost#One]]')}`);
+    await olga.locator('.paper a', { hasText: 'C# guide' }).waitFor();
+    assert.deepEqual(await olga.locator('.paper .prose a').evaluateAll((all) => all.map((a) => a.getAttribute('href') ?? a.dataset.create)), [`/p/${guide}`, `/p/${handbook}#holidays`, 'Lost']);
   });
   await step('speaks other languages', async () => {
     const state = await olga.context().storageState();

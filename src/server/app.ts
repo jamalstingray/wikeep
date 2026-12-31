@@ -19,6 +19,8 @@ import { Events } from './events.ts';
 import { Pages, Ready } from './pages.ts';
 import { Readers } from './readers.ts';
 import { Scim } from './scim.ts';
+import { Network } from './network.ts';
+import { Tunnel } from './tunnel.ts';
 import { Work } from './work.ts';
 import { Health } from './health.ts';
 import { Metrics } from './metrics.ts';
@@ -36,6 +38,9 @@ export interface Options {
   version: string;
   /** The address people use, such as https://wiki.example.com. Needed behind a proxy. */
   publicUrl?: string;
+  tunnel?: Tunnel;
+  /** Finds the addresses of this computer in its network. */
+  nearby?: () => string[];
   trustProxy?: boolean;
   maxUploadMb?: number;
   /** The program itself, which makes full copies in a process of its own. */
@@ -72,7 +77,9 @@ export function createApp(db: Db, opts: Options) {
   /** The address used in emails and chat messages. Only the owner can set it, because links for a new password start with it.
    *  The address in the owner's own browser is a good first guess. They can change it in Settings. */
   const noteAddress = (c: Ctx) => { if (c.req.headers.origin && !opts.publicUrl && !db.setting('base') && (!c.actor || c.actor.user.role === 'owner')) db.setSetting('base', new URL(c.base).origin); };
-  const home = () => (opts.publicUrl ?? db.setting('base') ?? 'http://localhost:4600').replace(/\/+$/, '');
+  const tunnel = opts.tunnel ?? new Tunnel();
+  const HERE = /^http:\/\/(localhost|127\.|\[::1\])/;
+  const home = () => { const set = opts.publicUrl ?? db.setting('base') ?? 'http://localhost:4600'; return (tunnel.address || (HERE.test(set) && network.address) || set).replace(/\/+$/, ''); };
   const hooks = new Hooks(db, home);
   pages.happened = (...a) => hooks.happened(...a);
   const maxUpload = (opts.maxUploadMb ?? 50) * 1024 * 1024;
@@ -176,9 +183,13 @@ export function createApp(db: Db, opts: Options) {
     return v;
   };
   const cookies = (req: IncomingMessage) => Object.fromEntries((req.headers.cookie ?? '').split(/;\s*/).filter(Boolean).map((c) => { const i = c.indexOf('='); return [c.slice(0, i), c.slice(i + 1)]; }));
-  const isHttps = (req: IncomingMessage) => opts.publicUrl?.startsWith('https:') || (opts.trustProxy && String(req.headers['x-forwarded-proto']).split(',')[0] === 'https');
+  /** Whether this came in over the link for the internet. Only cloudflared on this computer can say so. */
+  const fromAfar = (req: IncomingMessage) => !!tunnel.address && req.headers.host === new URL(tunnel.address).host && /^(::ffff:)?127\.|^::1$/.test(req.socket.remoteAddress ?? '');
+  /** The address to put in a link for someone else. "localhost" would only work on this computer. */
+  const outside = (c: Ctx) => tunnel.address || (HERE.test(c.base) && network.address) || c.base;
+  const isHttps = (req: IncomingMessage) => fromAfar(req) || opts.publicUrl?.startsWith('https:') || (opts.trustProxy && String(req.headers['x-forwarded-proto']).split(',')[0] === 'https');
   const setCookie = (c: Ctx, name: string, value: string, days: number) => c.res.appendHeader('set-cookie', `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.round(days * 86400)}${isHttps(c.req) ? '; Secure' : ''}`);
-  const baseUrl = (req: IncomingMessage) => opts.publicUrl?.replace(/\/+$/, '') ?? `${isHttps(req) ? 'https' : 'http'}://${req.headers.host ?? 'localhost'}`;
+  const baseUrl = (req: IncomingMessage) => fromAfar(req) ? tunnel.address : opts.publicUrl?.replace(/\/+$/, '') ?? `${isHttps(req) ? 'https' : 'http'}://${req.headers.host ?? 'localhost'}`;
   const sameSite = (req: IncomingMessage) => {
     const origin = req.headers.origin;
     if (!origin) return req.headers['sec-fetch-site'] === undefined || ['same-origin', 'none'].includes(String(req.headers['sec-fetch-site']));
@@ -403,7 +414,7 @@ export function createApp(db: Db, opts: Options) {
   });
 
   const invite = (token: string) => {
-    const i = db.get<any>('SELECT i.id, i.role, u.name by_name FROM invites i JOIN users u ON u.id = i.created_by WHERE i.hash = ? AND i.expires_at > ?', sha(token), Date.now());
+    const i = db.get<any>('SELECT i.id, i.role, i.many, u.name by_name FROM invites i JOIN users u ON u.id = i.created_by WHERE i.hash = ? AND i.expires_at > ?', sha(token), Date.now());
     if (!i) throw new Fail(404, 'This invite has expired or was already used. Ask for a new one.');
     return i;
   };
@@ -417,7 +428,7 @@ export function createApp(db: Db, opts: Options) {
     const user = db.tx(() => {
       const i = invite(c.p[0]!);
       const u = people.add(email, name, password, i.role);
-      db.run('DELETE FROM invites WHERE id = ?', i.id);
+      if (!i.many) db.run('DELETE FROM invites WHERE id = ?', i.id);
       return u;
     });
     log(db, { user }, 'person.joined', user.email, c.ip);
@@ -568,18 +579,20 @@ export function createApp(db: Db, opts: Options) {
     pages.emit({ type: 'spaces' });
     return { ok: true };
   });
-  on('GET', '/api/invites', (c) => { access.admin(c.actor); return db.all('SELECT i.id, i.role, i.created_at at, i.expires_at expires, u.name by FROM invites i JOIN users u ON u.id = i.created_by WHERE i.expires_at > ? ORDER BY i.created_at DESC', Date.now()); });
+  on('GET', '/api/invites', (c) => { access.admin(c.actor); return db.all('SELECT i.id, i.role, i.many, i.created_at at, i.expires_at expires, u.name by FROM invites i JOIN users u ON u.id = i.created_by WHERE i.expires_at > ? ORDER BY i.created_at DESC', Date.now()); });
   on('POST', '/api/invites', async (c) => {
     access.admin(c.actor);
     const b = await json(c);
     if (!['admin', 'member', 'guest'].includes(b.role)) throw new Fail(400, 'Choose admin, member or guest.');
     if (b.role === 'admin' && c.actor.user.role !== 'owner') throw new Fail(403, 'Only the owner can add or remove admins.');
-    const token = secret();
-    db.run('INSERT INTO invites VALUES (?, ?, ?, ?, ?, ?)', newId(), sha(token), b.role, c.actor.user.id, Date.now(), Date.now() + 7 * DAY);
     const email = b.email ? goodEmail(b.email) : '';
+    const many = flag(b.many) && !email;
+    if (many && b.role === 'admin') throw new Fail(400, 'Admins are invited one by one.');
+    const token = secret();
+    db.run('INSERT INTO invites (id, hash, role, created_by, created_at, expires_at, many) VALUES (?, ?, ?, ?, ?, ?, ?)', newId(), sha(token), b.role, c.actor.user.id, Date.now(), Date.now() + 7 * DAY, many ? 1 : 0);
     if (email) await mail.send(email, `Join ${db.setting('team')}`, [`${c.actor.user.name} invited you to ${db.setting('team')}, the team wiki.`], { text: 'Join', url: `${home()}/join/${token}` }, 'This link works once, for 7 days.').catch((e) => { report.problem(`Could not send an invite: ${e.message}`); throw new Fail(502, 'The email could not be sent. Check the email settings, or send the link yourself.'); });
-    log(db, c.actor, 'invite.created', `${b.role} ${email}`.trim(), c.ip);
-    return { link: `${c.base}/join/${token}`, sent: email };
+    log(db, c.actor, 'invite.created', `${b.role} ${many ? '(many people)' : email}`.trim(), c.ip);
+    return { link: `${outside(c)}/join/${token}`, sent: email };
   });
   on('DELETE', '/api/invites/:id', (c) => { access.admin(c.actor); db.run('DELETE FROM invites WHERE id = ?', c.p[0]!); return { ok: true }; });
   on('PATCH', '/api/team', async (c) => { access.admin(c.actor); db.setSetting('team', goodText((await json(c)).name, 'Team name', 60)); return { ok: true }; });
@@ -793,7 +806,7 @@ export function createApp(db: Db, opts: Options) {
   });
 
   // pages
-  on('POST', '/api/pages', async (c) => { const b = await json(c); return { id: pages.create(c.actor, { space: String(b.space ?? ''), parent: b.parent, title: b.title, body: typeof b.body === 'string' ? b.body : '', icon: typeof b.icon === 'string' ? b.icon : '', from: b.from, files: (page, body) => files.copyInto(c.actor, page, body) }) }; });
+  on('POST', '/api/pages', async (c) => { const b = await json(c); return { id: pages.create(c.actor, { space: String(b.space ?? ''), parent: b.parent, title: b.title, body: typeof b.body === 'string' ? b.body : '', icon: typeof b.icon === 'string' ? b.icon : '', from: b.from, fromTemplate: b.fromTemplate === true, locale: typeof b.locale === 'string' ? b.locale.slice(0, 35) : undefined, timeZone: typeof b.timeZone === 'string' ? b.timeZone.slice(0, 64) : undefined, files: (page, body) => files.copyInto(c.actor, page, body) }) }; });
   on('GET', '/api/pages/:id', (c) => { const p = pages.read(c.actor, c.p[0]!); if (c.actor.via === 'web' && !p.trashedAt) pages.visited(c.actor, p.id); return p; });
   on('PATCH', '/api/pages/:id', async (c) => { pages.details(c.actor, c.p[0]!, await json(c)); return { ok: true }; });
   on('PUT', '/api/pages/:id/body', async (c) => { const b = await json(c); if (typeof b.body !== 'string') throw new Fail(400, 'Send the page text as "body".'); pages.write(c.actor, c.p[0]!, () => b.body, typeof b.note === 'string' ? b.note.slice(0, 500) : ''); return { ok: true }; });
@@ -919,6 +932,27 @@ export function createApp(db: Db, opts: Options) {
     };
   });
   const text = (v: unknown, max = 500) => String(v ?? '').trim().slice(0, max);
+  const loopback = () => /^(127\.|::1$)/.test((server.address() as { address: string } | null)?.address ?? '127.');
+  const reach = () => { const wifi = network.address; const way = tunnel.address ? 'internet' : wifi || !loopback() ? 'wifi' : 'here'; return { reach: way, address: tunnel.address || wifi, found: !!tunnel.address || tunnel.found(), possible: !opts.publicUrl, always: !loopback() }; };
+  /** Opens the wiki to this computer only, to the network it is in, or to the internet. */
+  async function setReach(to: string) {
+    if (!['here', 'wifi', 'internet'].includes(to)) throw new Fail(400, 'Choose who can reach the wiki.');
+    if (opts.publicUrl) throw new Fail(400, 'This wiki has an address already.');
+    const { port } = server.address() as { port: number };
+    if (to === 'internet') await tunnel.open(port).catch((e) => { throw new Fail(502, (e as Error).message); }); else tunnel.close();
+    if (to === 'wifi' && loopback()) await network.open(port).catch((e) => { network.close(); throw new Fail(400, (e as Error).message); }); else network.close();
+    // The network stays open after a restart. The internet has to be opened anew, because its link is new too.
+    db.setSetting('reach', to === 'wifi' ? 'wifi' : 'here');
+    return reach();
+  }
+  on('GET', '/api/admin/reach', (c) => { owner(c.actor); return reach(); });
+  on('PUT', '/api/admin/reach', async (c) => {
+    owner(c.actor);
+    const to = String((await json(c)).reach);
+    const now = await setReach(to);
+    log(db, c.actor, 'reach', to, c.ip);
+    return now;
+  });
   on('GET', '/api/admin/health', (c) => { access.admin(c.actor); return health.look(); });
   on('PUT', '/api/admin/:part', async (c) => {
     const part = c.p[0]!;
@@ -1053,7 +1087,7 @@ export function createApp(db: Db, opts: Options) {
     const id = secret().slice(0, 24);
     db.run('INSERT INTO shares VALUES (?, ?, ?, ?, ?, ?, ?)', id, page.id, flag(b.subpages) ? 1 : 0, password, days ? Date.now() + days * DAY : null, c.actor.user.id, Date.now());
     log(db, c.actor, 'share.created', pages.publicName(page), c.ip);
-    return { link: `${c.base}/s/${id}` };
+    return { link: `${outside(c)}/s/${id}` };
   });
   on('DELETE', '/api/shares/:id', (c) => {
     full(c.actor);
@@ -1176,7 +1210,7 @@ export function createApp(db: Db, opts: Options) {
     return true;
   };
 
-  const ipOf = (req: IncomingMessage) => (opts.trustProxy && String(req.headers['x-forwarded-for'] ?? '').split(',').pop()?.trim()) || req.socket.remoteAddress || '';
+  const ipOf = (req: IncomingMessage) => (fromAfar(req) && String(req.headers['cf-connecting-ip'] ?? '').trim()) || (opts.trustProxy && String(req.headers['x-forwarded-for'] ?? '').split(',').pop()?.trim()) || req.socket.remoteAddress || '';
 
   /** Answers with JSON, packed when it is long enough to be worth it. */
   async function sendJson(req: IncomingMessage, res: ServerResponse, value: unknown) {
@@ -1201,7 +1235,7 @@ export function createApp(db: Db, opts: Options) {
       if (opts.logRequests) report.info(`${req.method} ${path} ${res.statusCode} ${Math.round(ms)} ms`, { method: req.method, route, status: res.statusCode, ms: Math.round(ms), ip: ipOf(req), ...(who ? { user: who } : {}) });
       else if (ms > 3000 && res.writableFinished && !SLOW.test(route)) report.info(`Slow: ${req.method} ${route} took ${(ms / 1000).toFixed(1)} s`, { route, ms: Math.round(ms) });
     });
-    if (!opts.trustProxy && req.headers['x-forwarded-for']) health.proxySeen = true;
+    if (!opts.trustProxy && req.headers['x-forwarded-for'] && !fromAfar(req)) health.proxySeen = true;
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('referrer-policy', 'same-origin');
     res.setHeader('content-security-policy', CSP);
@@ -1263,20 +1297,31 @@ export function createApp(db: Db, opts: Options) {
   server.on('upgrade', (req, socket, head) => {
     const refuse = (line: string) => { socket.end(`HTTP/1.1 ${line}\r\nconnection: close\r\n\r\n`); };
     socket.on('error', () => socket.destroy());
+    const news = req.url === '/api/stream';
     const id = /^\/live\/([a-z0-9]+)$/.exec(req.url ?? '')?.[1];
-    if (!id) return refuse('404 Not Found');
+    if (!id && !news) return refuse('404 Not Found');
     if (!req.headers.origin || !sameSite(req)) return refuse('403 Forbidden');
     db.look();
     let actor: Actor | null = null;
     try { actor = identify(req); } catch { /* a key that has ended */ }
     if (!actor || actor.scope !== 'full' || mustTwoStep(actor)) return refuse('401 Unauthorized');
+    if (news) {
+      // The same news as from GET /api/stream, for connections that hold back an answer until it is complete.
+      sockets.handleUpgrade(req, socket, head, (ws) => events.add({ write: (text) => ws.send(text), end: () => ws.close(), destroy: () => ws.terminate(), on: (_e, run) => ws.on('close', run), get writableLength() { return ws.bufferedAmount; } }, actor.user.id, actor.session ?? ''));
+      return;
+    }
+    if (!id) return;
     try { access.page(actor, id); } catch { return refuse('404 Not Found'); }
     sockets.handleUpgrade(req, socket, head, (ws) => { try { live.join(ws, actor, id); } catch { ws.close(1011); } });
   });
 
+  const network = new Network(server, opts.nearby);
+
   return {
-    server, setupCode, needsSetup: empty, pages, access, live, hooks, work,
+    server, tunnel, setReach, setupCode, needsSetup: empty, pages, access, live, hooks, work,
     async close() {
+      tunnel.close();
+      network.close();
       timers.forEach(clearInterval);
       clearTimeout(firstReminder);
       live.stop();

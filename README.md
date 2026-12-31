@@ -66,7 +66,7 @@ Two things go wrong with team wikis. They are a chore to run, and their pages qu
 
 ## Running it
 
-You need [Node.js](https://nodejs.org) 22.16 or newer.
+You need [Node.js](https://nodejs.org) 18 or newer. Wikeep runs on 22.16 and newer. If yours is older, it gets the right one for itself the first time and leaves yours alone.
 
 To keep it installed:
 
@@ -74,6 +74,8 @@ To keep it installed:
 npm install -g @uniqueoss/wikeep
 wikeep                          # http://localhost:4600, data in ~/.wikeep
 wikeep --port 8080 --data ./wiki
+wikeep --wifi                   # private: people in the same Wi-Fi or office network
+wikeep --share                  # public: a link that works from anywhere, through Cloudflare
 wikeep --help
 ```
 
@@ -170,19 +172,22 @@ Ideas, bug reports and changes are welcome. Start with [CONTRIBUTING.md](CONTRIB
 MIT license. It includes other people's open-source work, credited in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
 
 <!-- CONTRIBUTORS:START -->
-<h2>Contributors <a href="https://github.com/uniqueopensource/wikeep/graphs/contributors"><img src=".github/contributors/count.svg" alt="15" height="20" align="top"/></a></h2>
+<h2>Contributors <a href="https://github.com/uniqueopensource/wikeep/graphs/contributors"><img src=".github/contributors/count.svg" alt="18" height="20" align="top"/></a></h2>
 <p>
-  <a href="https://github.com/A2-37" title="A2-37"><img src=".github/contributors/a2-37.svg" width="40" height="40" alt="A2-37"/></a>
   <a href="https://github.com/KPhanindraReddy" title="KPhanindraReddy"><img src=".github/contributors/kphanindrareddy.svg" width="40" height="40" alt="KPhanindraReddy"/></a>
-  <a href="https://github.com/TariQMah" title="TariQMah"><img src=".github/contributors/tariqmah.svg" width="40" height="40" alt="TariQMah"/></a>
+  <a href="https://github.com/A2-37" title="A2-37"><img src=".github/contributors/a2-37.svg" width="40" height="40" alt="A2-37"/></a>
+  <a href="https://github.com/sahilansari0002" title="sahilansari0002"><img src=".github/contributors/sahilansari0002.svg" width="40" height="40" alt="sahilansari0002"/></a>
   <a href="https://github.com/claude" title="claude"><img src=".github/contributors/claude.svg" width="40" height="40" alt="claude"/></a>
+  <a href="https://github.com/TariQMah" title="TariQMah"><img src=".github/contributors/tariqmah.svg" width="40" height="40" alt="TariQMah"/></a>
   <a href="https://github.com/durgeshmatam" title="durgeshmatam"><img src=".github/contributors/durgeshmatam.svg" width="40" height="40" alt="durgeshmatam"/></a>
-  <a href="https://github.com/ame-ml-ai" title="ame-ml-ai"><img src=".github/contributors/ame-ml-ai.svg" width="40" height="40" alt="ame-ml-ai"/></a>
   <a href="https://github.com/jamalstingray" title="jamalstingray"><img src=".github/contributors/jamalstingray.svg" width="40" height="40" alt="jamalstingray"/></a>
+  <a href="https://github.com/8ball-1" title="8ball-1"><img src=".github/contributors/8ball-1.svg" width="40" height="40" alt="8ball-1"/></a>
+  <a href="https://github.com/ame-ml-ai" title="ame-ml-ai"><img src=".github/contributors/ame-ml-ai.svg" width="40" height="40" alt="ame-ml-ai"/></a>
+  <a href="https://github.com/Enrilefty" title="Enrilefty"><img src=".github/contributors/enrilefty.svg" width="40" height="40" alt="Enrilefty"/></a>
+  <a href="https://github.com/PhysBY" title="PhysBY"><img src=".github/contributors/physby.svg" width="40" height="40" alt="PhysBY"/></a>
   <a href="https://github.com/Saksham576" title="Saksham576"><img src=".github/contributors/saksham576.svg" width="40" height="40" alt="Saksham576"/></a>
   <a href="https://github.com/adityasingh09686" title="adityasingh09686"><img src=".github/contributors/adityasingh09686.svg" width="40" height="40" alt="adityasingh09686"/></a>
   <a href="https://github.com/Phoenix0531-sudo" title="Phoenix0531-sudo"><img src=".github/contributors/phoenix0531-sudo.svg" width="40" height="40" alt="Phoenix0531-sudo"/></a>
-  <a href="https://github.com/PhysBY" title="PhysBY"><img src=".github/contributors/physby.svg" width="40" height="40" alt="PhysBY"/></a>
   <a href="https://github.com/sar-kaar" title="sar-kaar"><img src=".github/contributors/sar-kaar.svg" width="40" height="40" alt="sar-kaar"/></a>
   <a href="https://github.com/SuNeK9" title="SuNeK9"><img src=".github/contributors/sunek9.svg" width="40" height="40" alt="SuNeK9"/></a>
   <a href="https://github.com/uniqueopensource" title="uniqueopensource"><img src=".github/contributors/uniqueopensource.svg" width="40" height="40" alt="uniqueopensource"/></a>

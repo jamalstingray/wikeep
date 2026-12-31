@@ -32,6 +32,25 @@ jobs:
         run: npm run test:python
       - if: (matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest') && matrix.node == 24
         run: npm run test:browser
+  older-node:
+    name: Older Node ${{ matrix.node }}, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [18, 20]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: npm pack --ignore-scripts
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ matrix.node }}" }
+      - run: node test/older-node.mjs
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 15

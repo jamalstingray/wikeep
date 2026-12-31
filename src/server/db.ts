@@ -255,6 +255,21 @@ export const MIGRATIONS = [
   `
   ALTER TABLE tokens ADD COLUMN expires_at INTEGER;
   `,
+  // Remember who was told about each comment, including replies and notices to the page owner.
+  `
+  ALTER TABLE notices ADD COLUMN comment_id TEXT REFERENCES comments(id) ON DELETE SET NULL;
+  CREATE UNIQUE INDEX notices_comment ON notices (comment_id, user_id) WHERE comment_id IS NOT NULL;
+  `,
+  // An invite that more than one person can use, until it ends or is cancelled.
+  `
+  ALTER TABLE invites ADD COLUMN many INTEGER NOT NULL DEFAULT 0;
+  `,
+  // All of what stands in a [[link]] with a # in it, because that can be the title of a page too: [[C# guide]].
+  `
+  ALTER TABLE links ADD COLUMN whole TEXT;
+  CREATE INDEX links_whole ON links (whole COLLATE NOCASE) WHERE whole IS NOT NULL;
+  INSERT OR IGNORE INTO to_index SELECT n FROM texts WHERE body LIKE '%[[%#%]]%';
+  `,
 ];
 
 /** Which version of the data this program writes. */

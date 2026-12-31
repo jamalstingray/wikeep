@@ -48,6 +48,8 @@ if (mode === '--test') {
 rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist/public/app', { recursive: true });
 cpSync('src/client/static', 'dist/public', { recursive: true });
+cpSync('src/start.cjs', 'dist/start.cjs');
+chmodSync('dist/start.cjs', 0o755);
 cpSync('src/plugins', 'dist/plugins', { recursive: true });
 // The drawing board's own fonts. Its 13 MB handwriting font for Chinese is left out, and the system font is used instead.
 cpSync('node_modules/@excalidraw/excalidraw/dist/prod/fonts', 'dist/public/excalidraw/fonts', { recursive: true, filter: (f) => !f.includes('Xiaolai') });

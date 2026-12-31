@@ -162,6 +162,7 @@ function Tags({ page, change }: { page: Page; change: (b: object) => Promise<unk
 function Editor({ page, onStatus, onRefused, onDone }: { page: Page; onStatus: (s: LiveStatus) => void; onRefused: (why: string) => void; onDone: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const file = useRef<HTMLInputElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const live = useRef<LiveDoc | null>(null);
   const kit = useRef<typeof import('./editor.ts') | null>(null);
@@ -182,9 +183,14 @@ function Editor({ page, onStatus, onRefused, onDone }: { page: Page; onStatus: (
           view.current = ed.createEditor(box.current!, doc, page.id, {
             pickFile: () => file.current?.click(), done: onDone, draw: (src, replace) => void sketch(src, replace),
             select: (v) => {
-              const r = v.state.selection.main;
-              if (r.empty || !v.hasFocus) { setBubble(null); return; }
-              v.requestMeasure({ key: 'bubble', read: () => { const a = v.coordsAtPos(r.from); const b = v.coordsAtPos(r.to); const o = box.current!.getBoundingClientRect(); return a && b ? { x: Math.max(0, Math.min((a.left + (a.top === b.top ? b.left : o.right)) / 2 - o.left - 95, o.width - 200)), y: a.top - o.top - 46 } : null; }, write: (p) => setBubble(p) });
+              const active = () => !v.state.selection.main.empty && (v.hasFocus || toolbar.current?.contains(document.activeElement));
+              if (!active()) { setBubble(null); return; }
+              v.requestMeasure({ key: 'bubble', read: () => {
+                if (!active() || !box.current) return null;
+                const r = v.state.selection.main;
+                const a = v.coordsAtPos(r.from); const b = v.coordsAtPos(r.to); const o = box.current.getBoundingClientRect();
+                return a && b ? { x: Math.max(0, Math.min((a.left + (a.top === b.top ? b.left : o.right)) / 2 - o.left - 95, o.width - 200)), y: a.top - o.top - 46 } : null;
+              }, write: (p) => setBubble(p) });
             },
           });
           setReady(true);
@@ -201,12 +207,13 @@ function Editor({ page, onStatus, onRefused, onDone }: { page: Page; onStatus: (
     if (f) { const up = await attempt(() => api<{ url: string }>(`/pages/${page.id}/files?name=drawing.svg`, { raw: f })); if (up) replace(up.url); }
     view.current?.focus();
   };
-  const tool = (i: unknown, label: string, run: (v: EditorView, k: typeof import('./editor.ts')) => void) => <button type="button" aria-label={label} title={label} onMouseDown={(e) => { e.preventDefault(); if (view.current && kit.current) run(view.current, kit.current); }}><Icon i={i} size={16} /></button>;
+  const tool = (i: unknown, label: string, run: (v: EditorView, k: typeof import('./editor.ts')) => void) => <button type="button" aria-label={label} title={label} onMouseDown={(e) => e.preventDefault()} onClick={() => { if (view.current && kit.current) run(view.current, kit.current); }}><Icon i={i} size={16} /></button>;
   return (
     <div class="editor">
       {!ready && <p class="empty">{t('Opening the editor…')}</p>}
       <div ref={box} />
-      {bubble && <div class="bubble" style={{ left: px(bubble.x), top: px(bubble.y) }} role="toolbar" aria-label={t('Text style')}>
+      {bubble && <div class="bubble" ref={toolbar} style={{ left: px(bubble.x), top: px(bubble.y) }} role="toolbar" aria-label={t('Text style')}
+        onFocusOut={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setBubble(null); }}>
         {tool(Bold, t('Bold'), (v, k) => k.wrap(v, '**'))}{tool(Italic, t('Italic'), (v, k) => k.wrap(v, '*'))}{tool(Strikethrough, t('Strikethrough'), (v, k) => k.wrap(v, '~~'))}{tool(Code, t('Code'), (v, k) => k.wrap(v, '`'))}{tool(Link2, t('Link'), (v, k) => k.addLink(v))}
       </div>}
       <input type="file" multiple hidden ref={file} onChange={(e) => { const f = [...(e.currentTarget.files ?? [])]; e.currentTarget.value = ''; if (f.length && view.current && kit.current) void kit.current.uploadInto(view.current, page.id, f); }} />
@@ -230,7 +237,7 @@ function Selectable({ children, onQuote }: { children: any; onQuote: (q: string)
     document.addEventListener('selectionchange', f);
     return () => document.removeEventListener('selectionchange', f);
   }, []);
-  return <div class="selectable" ref={box}>{children}{at && <button type="button" class="bubble one" style={{ left: px(at.x), top: px(at.y) }} onMouseDown={(e) => { e.preventDefault(); onQuote(at.text); getSelection()?.removeAllRanges(); }}><Icon i={MessageSquarePlus} size={15} />{t('Comment')}</button>}</div>;
+  return <div class="selectable" ref={box}>{children}{at && <button type="button" class="bubble one" style={{ left: px(at.x), top: px(at.y) }} onMouseDown={(e) => e.preventDefault()} onClick={() => { onQuote(at.text); getSelection()?.removeAllRanges(); }}><Icon i={MessageSquarePlus} size={15} />{t('Comment')}</button>}</div>;
 }
 
 // ---------- the slip: who has checked this page, and when ----------

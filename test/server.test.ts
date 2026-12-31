@@ -220,6 +220,32 @@ describe('pages', () => {
     await w.owner.patch(`/pages/${p}`, { tags: ['#Weekly', 'weekly', 'notes'] });
     assert.deepEqual((await w.owner.get('/search?tag=weekly')).data.map((r: any) => r.title), ['会議の議事録']);
   });
+  it('finds composed and decomposed accents without rewriting the page', async () => {
+    const find = async (q: string) => (await w.owner.get(`/search?q=${encodeURIComponent(q)}`)).data;
+    for (const [stored, query] of [['é', 'e\u0301'], ['e\u0301', 'é']] as const) {
+      const title = `📌 Caf${stored}`;
+      const body = `Th${stored} and canap${stored}`;
+      const p = await w.page(w.owner, { title, body });
+      const name = `menu-sal${stored}`;
+      const upload = await w.owner.raw(`/api/pages/${p}/files?name=${encodeURIComponent(name)}`, { method: 'POST', body: 'menu' });
+      assert.equal(upload.status, 200);
+      const [byTitle] = await find(`Caf${query}`);
+      assert.equal(byTitle.id, p);
+      assert.equal(byTitle.title, '📌 Café');
+      assert.deepEqual(byTitle.titleMarks, [[3, 7]]);
+      const [byText] = await find(`canap${query}`);
+      assert.equal(byText.id, p);
+      assert.equal(byText.hit.text, 'Thé and canapé');
+      assert.deepEqual(byText.hit.marks, [[8, 14]]);
+      const [byFile] = await find(`l${query}`);
+      assert.equal(byFile.id, p);
+      assert.equal(byFile.file, 'menu-salé');
+      const saved = (await w.owner.get(`/pages/${p}`)).data;
+      assert.equal(saved.title, title);
+      assert.equal(saved.body, body);
+      assert.equal((await w.owner.del(`/pages/${p}`)).status, 200);
+    }
+  });
   it('finds pages for questions in scripts that write vowels as marks', async () => {
     await w.page(w.owner, { title: 'छुट्टी नीति', body: 'हर साल बीस दिन।' });
     await w.page(w.owner, { title: 'ছুটির নিয়ম', body: 'বছরে কুড়ি দিন।' });
@@ -243,6 +269,30 @@ describe('pages', () => {
     await w.owner.del(`/pages/${target}`);
     assert.equal((await broken()).length, 3);
   });
+  it('finds a page with a # in its title, and still leads to a heading', async () => {
+    const guide = await w.page(w.owner, { title: 'C# guide' });
+    const handbook = await w.page(w.owner, { title: 'Handbook' });
+    const from = await w.page(w.owner, { title: 'Languages', body: '[[c# Guide]] and [[Handbook#Holidays]] and [[Handbook#Leave]] and [[Lost#One]] and [[lost#Two]] and [[#Here]]' });
+    const see = async (id: string) => (await w.owner.get(`/pages/${id}`)).data;
+    const missing = async () => (await w.owner.get('/care')).data.broken.find((b: any) => b.id === from)?.missing;
+    const leadsTo = async () => (await w.owner.get(`/spaces/${w.team}/map`)).data.links.filter((l: any) => l.a === from).map((l: any) => l.b).sort();
+    assert.deepEqual((await see(from)).links, { 'c# guide': guide, handbook, lost: null });
+    assert.deepEqual((await missing()).map((m: string) => m.toLowerCase()), ['lost']);
+    assert.deepEqual((await see(guide)).linkedFrom.map((l: any) => l.id), [from]);
+    assert.deepEqual((await see(handbook)).linkedFrom.map((l: any) => l.id), [from]);
+    assert.deepEqual(await leadsTo(), [guide, handbook].sort());
+
+    // A page called "C" does not take the link away, until the page with the whole title is gone.
+    const c = await w.page(w.owner, { title: 'C' });
+    assert.equal((await see(from)).links['c# guide'], guide);
+    assert.deepEqual((await see(c)).linkedFrom, []);
+    await w.owner.del(`/pages/${guide}`);
+    assert.deepEqual((await see(from)).links, { c, handbook, lost: null });
+    assert.deepEqual((await see(c)).linkedFrom.map((l: any) => l.id), [from]);
+    assert.deepEqual(await leadsTo(), [c, handbook].sort());
+    await w.owner.del(`/pages/${c}`);
+    assert.deepEqual((await missing()).map((m: string) => m.toLowerCase()).sort(), ['c', 'lost']);
+  });
   it('stamps pages, and reminds the person who looks after them', async () => {
     const member = await w.invite('Kai Keeper');
     const p = await w.page(w.owner, { title: 'Policy' });
@@ -264,6 +314,38 @@ describe('pages', () => {
     assert.equal((await m.patch(`/comments/${data.id}`, { body: 'changed' })).status, 403);
     await m.post(`/pages/${p}/comments`, { body: 'Reply', thread: data.id });
     assert.equal((await w.owner.get('/notices')).data[0].kind, 'reply');
+  });
+  it('notifies people added in a comment edit only once and only if they have access', async () => {
+    const author = await w.invite('Ari Writer');
+    const first = await w.invite('Jin Park');
+    const added = await w.invite('Mia Cole');
+    const guest = await w.invite('Gus Guest', 'guest');
+    const p = await w.page(w.owner);
+    assert.equal((await guest.get(`/pages/${p}`)).status, 404);
+    const { data } = await author.post(`/pages/${p}/comments`, { body: 'Ask @Jin Park' });
+    const edit = async (body: string) => assert.equal((await author.patch(`/comments/${data.id}`, { body })).status, 200);
+    const notices = async (who: Who) => w.db.all<{ kind: string }>('SELECT kind FROM notices WHERE user_id = ? AND page_id = ? ORDER BY id', await w.id(who), p).map((n) => n.kind);
+    const body = 'Ask @jin park, @Mia Cole, @Mia Cole, @Ari Writer, @Gus Guest and @Olga Owner';
+    assert.equal((await first.patch(`/comments/${data.id}`, { body })).status, 403);
+    assert.deepEqual(await notices(added), []);
+    await Promise.all([edit(body), edit(body)]);
+    assert.deepEqual(await notices(added), ['mention']);
+    // Notices sent before the update have no comment id. Retaining a name must still be quiet.
+    w.db.run('UPDATE notices SET comment_id = NULL WHERE user_id = ? AND page_id = ?', await w.id(first), p);
+    await edit('Still asking @Jin Park and @Mia Cole');
+    assert.deepEqual(await notices(first), ['mention']);
+    assert.deepEqual(await notices(author), []);
+    assert.deepEqual(await notices(guest), []);
+    assert.deepEqual(await notices(w.owner), ['comment']);
+    await edit('Ask later');
+    assert.equal((await w.owner.put(`/spaces/${w.team}/members/${await w.id(guest)}`, { role: 'view' })).status, 200);
+    await edit('Ask @Mia Cole and @Gus Guest again');
+    assert.deepEqual(await notices(guest), ['mention']);
+    assert.deepEqual(await notices(added), ['mention']);
+    assert.equal((await author.post(`/pages/${p}/comments`, { body: 'Another question for @Mia Cole' })).status, 200);
+    assert.deepEqual(await notices(added), ['mention', 'mention']);
+    assert.equal((await author.del(`/comments/${data.id}`)).status, 200);
+    assert.deepEqual(await notices(added), ['mention', 'mention']);
   });
 });
 
@@ -427,6 +509,23 @@ describe('files, public links, import and export', () => {
     assert.equal((await w.as({ cookie: r.headers.get('set-cookie')!.split(';')[0]! }).get(`/shared/${id}`)).data.page.body, 'classified');
     assert.equal((await w.as({ cookie: `wk_share_${id}=guess` }).get(`/shared/${id}`)).status, 401);
   });
+  it('fills in the date and name when a page starts from a template', async () => {
+    const body = 'Date: {{date}}\nBy: {{name}}\nIn code: `{{date}}` and {{ something }}\n```\n{{name}}\n```\n````md\n```\n{{name}}\n```\n````';
+    const template = await w.page(w.owner, { title: 'Meeting', body });
+    await w.owner.patch(`/pages/${template}`, { template: true });
+    const inZone = () => new Intl.DateTimeFormat('de-DE', { dateStyle: 'long', timeZone: 'Pacific/Kiritimati' }).format(new Date());
+    const before = inZone();
+    const made = await w.page(w.owner, { title: 'Meeting notes', from: template, fromTemplate: true, locale: 'de-DE', timeZone: 'Pacific/Kiritimati' });
+    const filled = (await w.owner.get(`/pages/${made}`)).data.body as string;
+    assert.ok(filled.includes(`Date: ${before}`) || filled.includes(`Date: ${inZone()}`), filled);
+    assert.ok(filled.includes('By: Olga Owner'), filled);
+    assert.ok(filled.includes('In code: `{{date}}` and {{ something }}'), filled);
+    assert.ok(filled.includes('```\n{{name}}\n```'), filled);
+    assert.ok(filled.endsWith('````md\n```\n{{name}}\n```\n````'), filled);
+    assert.equal((await w.owner.get(`/pages/${template}`)).data.body, body, 'the template still shows the placeholders');
+    const copy = await w.page(w.owner, { title: 'Meeting (copy)', from: template });
+    assert.equal((await w.owner.get(`/pages/${copy}`)).data.body, body, 'a plain copy is not filled in');
+  });
   it('escapes parentheses in attachment links but keeps the file names', async () => {
     const space = (await w.owner.post('/spaces', { name: 'Files in Markdown' })).data.id;
     const p = await w.page(w.owner, { space, title: 'Plans' });
@@ -588,7 +687,7 @@ describe('small parts', () => {
     }
   });
   it('finds page links but not ones inside code', () => {
-    assert.deepEqual(pageLinks('[a](/p/abc) [[Title#part|label]] [a](/p/abc)\n```\n[[no]]\n```\n`[[nor this]]` [[Yes]]'), [{ id: 'abc' }, { title: 'Title' }, { title: 'Yes' }]);
+    assert.deepEqual(pageLinks('[a](/p/abc) [[Title#part|label]] [a](/p/abc)\n```\n[[no]]\n```\n`[[nor this]]` [[Yes]]'), [{ id: 'abc' }, { title: 'Title', whole: 'Title#part' }, { title: 'Yes' }]);
   });
   it('shows and marks words with signs inside them, but not emphasis signs', () => {
     const marked = (body: string, word: string) => {

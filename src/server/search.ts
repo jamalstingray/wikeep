@@ -19,7 +19,19 @@ export class Search {
   private resting = new Map<number, number>();
   /** Told about every page whose text was just read, for whoever needs something else from it. */
   indexed: (page: string, body: string) => void = () => {};
-  constructor(private db: Db, private access: Access) {}
+  constructor(private db: Db, private access: Access) {
+    db.raw.function('nfc', { deterministic: true, directOnly: true }, (s) => String(s).normalize('NFC'));
+  }
+
+  /** Queue old pages once. Keep each entry searchable until its replacement is ready. */
+  start() {
+    this.db.tx(() => {
+      if (this.db.setting('searchNfc')) return;
+      this.db.raw.exec('INSERT OR IGNORE INTO to_index SELECT n FROM pages');
+      this.db.setSetting('searchNfc', '1');
+    });
+    this.soon();
+  }
 
   // ---------- the index ----------
 
@@ -31,13 +43,14 @@ export class Search {
     if (p) {
       // The extra spaces and line ends let words of one or two letters be found at the very end too.
       const files = this.db.all<{ name: string }>('SELECT name FROM files WHERE page_id = ?', p.id).map((f) => f.name).join('\n');
-      this.db.run('INSERT INTO pages_fts (rowid, title, body, files) VALUES (?, ?, ?, ?)', n, `${p.title}  `, `${p.body}\n\n`, files);
-      const links = pageLinks(p.body).map((l) => [l.id ?? null, l.title ?? null] as const);
-      const had = this.db.all<{ a: string | null; b: string | null }>('SELECT to_id a, to_title b FROM links WHERE from_id = ? ORDER BY rowid', p.id);
-      if (had.length !== links.length || had.some((h, i) => h.a !== links[i]![0] || h.b !== links[i]![1])) {
+      this.db.run('INSERT INTO pages_fts (rowid, title, body, files) VALUES (?, ?, ?, ?)',
+        n, `${p.title.normalize('NFC')}  `, `${p.body.normalize('NFC')}\n\n`, files ? `${files.normalize('NFC')}\n\n` : '');
+      const links = pageLinks(p.body).map((l) => [l.id ?? null, l.title ?? null, l.whole ?? null] as const);
+      const had = this.db.all<{ a: string | null; b: string | null; c: string | null }>('SELECT to_id a, to_title b, whole c FROM links WHERE from_id = ? ORDER BY rowid', p.id);
+      if (had.length !== links.length || had.some((h, i) => h.a !== links[i]![0] || h.b !== links[i]![1] || h.c !== links[i]![2])) {
         this.db.run('DELETE FROM links WHERE from_id = ?', p.id);
         for (const l of links) {
-          this.db.run('INSERT INTO links VALUES (?, ?, ?)', p.id, ...l);
+          this.db.run('INSERT INTO links VALUES (?, ?, ?, ?)', p.id, ...l);
           if (l[0]) this.db.run('INSERT OR IGNORE INTO gone SELECT ? WHERE NOT EXISTS (SELECT 1 FROM pages WHERE id = ?)', l[0], l[0]);
         }
       }
@@ -110,8 +123,8 @@ export class Search {
 
     const only = `p.trashed_at IS NULL AND ${can.sql}${opts.space ? ' AND p.space_id = ?' : ''}${opts.tag ? ' AND p.id IN (SELECT page_id FROM tags WHERE tag = ?)' : ''}`;
     const args = [...can.args, ...(opts.space ? [opts.space] : []), ...(opts.tag ? [opts.tag] : [])];
-    const full = 'SELECT p.id, p.title, p.icon, x.body, p.space_id, p.parent_id, p.updated_at, s.name space_name, s.icon space_icon FROM hits h JOIN pages p ON p.n = h.n JOIN texts x ON x.n = h.n JOIN spaces s ON s.id = p.space_id';
-    const title = ['-(p.title = ? COLLATE NOCASE)', '-(instr(lower(p.title), lower(?)) = 1)', '-(instr(lower(p.title), lower(?)) > 0)'];
+    const full = 'SELECT p.id, nfc(p.title) title, p.icon, x.body, p.space_id, p.parent_id, p.updated_at, s.name space_name, s.icon space_icon FROM hits h JOIN pages p ON p.n = h.n JOIN texts x ON x.n = h.n JOIN spaces s ON s.id = p.space_id';
+    const title = ['-(nfc(p.title) = ? COLLATE NOCASE)', '-(instr(lower(nfc(p.title)), lower(?)) = 1)', '-(instr(lower(nfc(p.title)), lower(?)) > 0)'];
     let rows: any[] = [];
     if (words.length) {
       const long = words.every((w) => letters(w) >= 3);
@@ -127,17 +140,20 @@ export class Search {
       }
     } else rows = this.db.all(`WITH hits AS MATERIALIZED (SELECT p.n, p.updated_at k0 FROM pages p WHERE ${only} ORDER BY k0 DESC LIMIT ${limit}) ${full} ORDER BY h.k0 DESC`, ...args);
     /** The file that made a page match, such as "budget.xlsx", when neither its title nor its text holds the words. */
-    const file = (r: any) => {
-      const low = `${r.title}\n${r.body}`.toLowerCase();
+    const file = (id: string, title: string, body: string) => {
+      const low = `${title}\n${body}`.toLowerCase();
       const only = words.find((w) => !low.includes(w.toLowerCase()));
-      return only ? this.db.get<{ name: string }>("SELECT name FROM files WHERE page_id = ? AND name LIKE ? ESCAPE '\\' ORDER BY name LIMIT 1", r.id, like(only))?.name ?? '' : '';
+      return only ? this.db.get<{ name: string }>("SELECT name FROM files WHERE page_id = ? AND nfc(name) LIKE ? ESCAPE '\\' ORDER BY name LIMIT 1", id, like(only))?.name ?? '' : '';
     };
-    return rows.map((r) => ({
-      file: file(r),
-      id: r.id as string, title: r.title as string, icon: r.icon as string, space: { id: r.space_id as string, name: r.space_name as string, icon: r.space_icon as string },
-      parent: r.parent_id as string | null, updatedAt: r.updated_at as number,
-      titleMarks: ranges(r.title, words), hit: snippet(r.body, words) as Hit,
-    }));
+    return rows.map((r) => {
+      const body = (r.body as string).normalize('NFC');
+      return {
+        file: file(r.id, r.title, body),
+        id: r.id as string, title: r.title as string, icon: r.icon as string, space: { id: r.space_id as string, name: r.space_name as string, icon: r.space_icon as string },
+        parent: r.parent_id as string | null, updatedAt: r.updated_at as number,
+        titleMarks: ranges(r.title, words), hit: snippet(body, words) as Hit,
+      };
+    });
   }
 
   /** Pages that bear on a question, best first, with the parts that matter. Any word may match, unlike in search. */

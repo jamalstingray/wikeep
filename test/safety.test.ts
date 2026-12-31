@@ -151,6 +151,8 @@ describe('updates', () => {
       INSERT INTO pages (id, space_id, position, title, body, created_by, updated_by, created_at, updated_at) VALUES ('aaaaaaaaaa', 's1', 1, 'Holidays', 'We get 30 days. See [this](/p/bbbbbbbbbb) and [[Nowhere]].', 'u1', 'u1', 1, 1), ('bbbbbbbbbb', 's1', 2, '会议', '', 'u1', 'u1', 1, 1), ('cccccccccc', 's1', 3, 'Gone soon', '', 'u1', 'u1', 1, 1);
       INSERT INTO links VALUES ('aaaaaaaaaa', 'bbbbbbbbbb', NULL), ('aaaaaaaaaa', 'zzzzzzzzzz', NULL), ('aaaaaaaaaa', NULL, 'Nowhere');
       INSERT INTO files VALUES ('ffffffffffffffff', 'bbbbbbbbbb', 'budget-2020.xlsx', 'application/octet-stream', 1, 'u1', 1);
+      UPDATE pages SET body = 'Un the\u0301' WHERE id = 'cccccccccc';
+      INSERT INTO files VALUES ('gggggggggggggggg', 'cccccccccc', 'cafe\u0301.txt', 'text/plain', 1, 'u1', 1);
       INSERT INTO comments (id, page_id, user_id, body, created_at) VALUES ('c1', 'aaaaaaaaaa', 'u1', 'Really?', 1);`);
     db.close();
   };
@@ -179,6 +181,12 @@ describe('updates', () => {
     assert.deepEqual(app.pages.search(actor, 'budget').map((r) => [r.title, r.file]), [['会议', 'budget-2020.xlsx']]);
     assert.deepEqual(app.pages.care(actor).broken.map((b) => b.missing.sort()), [['Nowhere', 'a deleted page']]);
     assert.equal(app.pages.comments(actor, 'aaaaaaaaaa').length, 1);
+    app.pages.finder.catchUp(Infinity);
+    assert.deepEqual(app.pages.search(actor, 'café').map((r) => [r.id, r.file]), [['cccccccccc', 'cafe\u0301.txt']]);
+    assert.deepEqual(app.pages.search(actor, 'thé').map((r) => r.id), ['cccccccccc']);
+    assert.equal(app.pages.read(actor, 'cccccccccc').body, 'Un the\u0301');
+    app.pages.finder.start();
+    assert.equal(db.get('SELECT 1 FROM to_index LIMIT 1'), undefined);
     await app.close();
     // Starting again changes nothing more.
     const again: string[] = [];

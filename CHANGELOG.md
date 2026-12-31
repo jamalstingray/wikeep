@@ -1,5 +1,15 @@
 # Changes
 
+## 0.4.0
+
+- **Choose who can reach the wiki**, in Settings, under People: only this computer, private in your own network (`wikeep --wifi`), or public with a link that works from anywhere (`wikeep --share`). The public link needs cloudflared, a free program from Cloudflare.
+- One invite link that many people can join with
+- **Twelve looks**: light, white, sand, rose, ocean, mint, dark, black, night blue, dim, plum and forest
+- `npx @uniqueoss/wikeep` starts on older versions of Node.js too. Wikeep then gets the right one from nodejs.org for itself, once, and leaves yours alone.
+- Keys for the API can end on a date
+- People you mention while editing a comment are told about it
+- Search finds accented words however they were typed
+
 ## 0.3.0
 
 **Your words are safe**

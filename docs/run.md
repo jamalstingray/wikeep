@@ -68,6 +68,26 @@ sudo journalctl -u wikeep          # shows the setup link
 
 Put a proxy with HTTPS in front of port 4600. With Caddy that is one line: `wiki.example.com { reverse_proxy localhost:4600 }`
 
+## On your own computer: private or public
+
+Without a server, Wikeep runs on your own computer. Choose in **Settings → People** who can reach it:
+
+| Choice | Who can open it | When you start it |
+| --- | --- | --- |
+| Only this computer | Nobody else | `wikeep` |
+| Private: my network | People in the same Wi-Fi or office network | `wikeep --wifi` |
+| Public: the internet | Anyone, on any network, with a link | `wikeep --share` |
+
+In every case people have to sign in, and only invited people can join. Tick **Many people can join with the same link** to invite a group.
+
+**Private.** The connection is not encrypted, so only use it in a network you trust. If Windows asks whether to allow it, choose Allow. Some guest Wi-Fi networks keep devices apart, and then it cannot work.
+
+**Public.** Install cloudflared first, a free program from Cloudflare: `winget install Cloudflare.cloudflared` on Windows, `brew install cloudflared` on a Mac, or see [other systems](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/).
+
+- What people do passes through Cloudflare, which can technically see it.
+- The link works while Wikeep runs, and changes every time. Cloudflare offers these links for trying things out, without a promise that they stay up, and for up to 200 connections at once. That is about 60 people.
+- For a team that works with it every day, use a small server with its own address, as above.
+
 ## Is everything all right?
 
 **Settings → Health** says what needs a look: a disk that fills up, copies that are not made, emails that do not leave, a missing certificate. When something unexpected goes wrong, people see a short code. Look for that code in the log to find the whole story.
@@ -154,6 +174,8 @@ Stop Wikeep, copy the data folder, and start it there. Use `wikeep backup` inste
 | `--data`, `WIKEEP_DATA` | Where everything is kept | `~/.wikeep`, or `/data` in Docker |
 | `--url`, `WIKEEP_URL` | The address people use | Set in Settings |
 | `--behind-proxy`, `WIKEEP_BEHIND_PROXY` | Trust the visitor address that your proxy passes on. Only use it behind a proxy. | Off |
+| `--wifi` | Private: people in the same network can open it | Off |
+| `--share` | Public: a link that works from anywhere, through cloudflared | Off |
 | `WIKEEP_MAX_UPLOAD_MB` | Largest file | `50` |
 | `WIKEEP_LOG` | `text` or `json` | `text` |
 | `WIKEEP_LOG_REQUESTS` | Log every request | Off |

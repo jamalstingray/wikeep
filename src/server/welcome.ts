@@ -60,7 +60,7 @@ Suggest is the best place to start.
   },
   {
     key: 'meeting', title: 'Meeting notes', icon: '📋', template: true,
-    body: `**Date:** \n**People:** \n\n## What we talked about\n\n- \n\n## What we decided\n\n- \n\n## Who does what\n\n- [ ] \n`,
+    body: `**Date:** {{date}}\n**Started by:** {{name}}\n**People:** \n\n## What we talked about\n\n- \n\n## What we decided\n\n- \n\n## Who does what\n\n- [ ] \n`,
   },
   {
     key: 'howto', title: 'How-to guide', icon: '🧭', template: true,

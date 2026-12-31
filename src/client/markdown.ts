@@ -19,7 +19,9 @@ export function render(md: string, opts: RenderOptions = {}): string {
         name: 'wiki', level: 'inline', start: (s) => s.indexOf('[['),
         tokenizer(src) { const m = /^\[\[([^\[\]|\n]{1,200})(?:\|([^\[\]\n]{1,200}))?\]\]/.exec(src); return m ? { type: 'wiki', raw: m[0], to: m[1]!.trim(), label: (m[2] ?? m[1])!.trim() } : undefined; },
         renderer(tok) {
-          const [title, hash] = String(tok.to).split('#') as [string, string?];
+          // A page can have a # in its title. Only when there is no such page, what follows the # is a heading.
+          const to = String(tok.to);
+          const [title, hash] = (opts.links?.[to.toLowerCase()] ? [to] : to.split('#')) as [string, string?];
           const id = opts.links?.[title.trim().toLowerCase()];
           return id ? `<a href="${opts.pageLink?.(id) ?? `/p/${id}`}${hash ? `#${esc(headingId(hash))}` : ''}">${esc(tok.label)}</a>` : `<a class="missing" data-create="${esc(title.trim())}" title="${esc(t('This page does not exist yet.'))}">${esc(tok.label)}</a>`;
         },

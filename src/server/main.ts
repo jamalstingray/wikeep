@@ -25,6 +25,8 @@ Options
   --data <folder>    Where to keep everything (default ~/.wikeep)
   --url <address>    The address people use, such as https://wiki.example.com
   --behind-proxy     Trust the visitor address that your proxy passes on
+  --wifi             Private: let people in the same Wi-Fi or office network in
+  --share            Public: get a link that works from anywhere on the internet. Needs cloudflared, a free program from Cloudflare.
 
 Each option can also be set in the environment: WIKEEP_PORT, WIKEEP_HOST,
 WIKEEP_DATA, WIKEEP_URL, WIKEEP_BEHIND_PROXY, WIKEEP_MAX_UPLOAD_MB.
@@ -40,7 +42,7 @@ function args(argv: string[]) {
     if (!a.startsWith('-')) { words.push(a); continue; }
     const [k, v] = a.replace(/^--?/, '').split(/=(.*)/s) as [string, string?];
     if (take.includes(k)) { const value = v ?? argv[++i]; if (!value) stop(`--${k} needs a value.`); o[k] = value!; }
-    else if (['behind-proxy', 'repair', 'help', 'h', 'version', 'v'].includes(k)) o[k] = '1';
+    else if (['behind-proxy', 'share', 'wifi', 'repair', 'help', 'h', 'version', 'v'].includes(k)) o[k] = '1';
     else stop(`There is no option called ${a}. Run "wikeep --help" to see them all.`);
   }
   return { words, o };
@@ -81,6 +83,8 @@ if (command === 'start') {
   if (publicUrl && !/^https?:\/\/[^/]+\/?$/.test(publicUrl)) stop('--url must look like https://wiki.example.com, with nothing after the name.');
   const upload = Number(env.WIKEEP_MAX_UPLOAD_MB ?? 50);
   if (!(upload > 0)) stop('WIKEEP_MAX_UPLOAD_MB must be a number above 0.');
+  if ((o.share || o.wifi) && publicUrl) stop('Use --url without --wifi and --share. A wiki with its own address does not need them.');
+  if (o.share && o.wifi) stop('Choose --wifi for your own network, or --share for the internet.');
   const letGo = await claim(data);
   if (!letGo) stop(`Another Wikeep is already using ${data}. Stop that one first, or use --data to keep a second wiki in its own folder.`);
   let db: InstanceType<typeof Db>;
@@ -94,6 +98,10 @@ if (command === 'start') {
     if (app.needsSetup()) report.greet(`  Open this link to set it up:\n  ${base}/setup?code=${app.setupCode}\n`);
     else report.greet(`  Open ${base}\n`);
     report.greet(`  Everything is kept in ${data}\n  Press Ctrl+C to stop.\n`);
+    const to = o.share ? 'internet' : o.wifi || (!publicUrl && db.setting('reach') === 'wifi') ? 'wifi' : '';
+    if (to) app.setReach(to).then(
+      ({ address }) => { if (address) report.greet(to === 'wifi' ? `  Others in your network can open\n  ${address}\n` : `  Public, on any network:\n  ${address}\n  Invite people in Settings, under People. The link works until you stop Wikeep.\n`, { address }); },
+      (e) => report.problem(`${(e as Error).message}${to === 'internet' && !app.tunnel.found() ? ' Get it with "winget install Cloudflare.cloudflared" on Windows or "brew install cloudflared" on a Mac, open a new window, and start Wikeep again.' : ''}`));
   });
 
   let closing = false;

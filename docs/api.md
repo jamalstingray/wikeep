@@ -26,7 +26,7 @@ Bodies and answers are JSON. An error has a plain sentence in `error` and a matc
 | `GET /api/search?q=words` | Finds pages. Add `space`, `tag` or `limit` |
 | `GET /api/spaces/:space/tree` | Every page in a space, with its parent |
 | `GET /api/pages/:page` | One page: its Markdown in `body`, tags, links, and when it was last checked |
-| `POST /api/pages` | Adds a page. Send `space`, `title`, and `parent` and `body` if you want them |
+| `POST /api/pages` | Adds a page. Send `space`, `title`, and `parent` and `body` if you want them. To start from a template, send `from` (the template page) and `fromTemplate: true`: `{{date}}` and `{{name}}` in the template are filled in, using `locale` and `timeZone` if you send them |
 | `PUT /api/pages/:page/body` | Replaces the text. Send `body`, and a `note` for the history |
 | `PATCH /api/pages/:page` | Changes `title`, `icon`, `tags`, `owner`, `reviewDays` or `template` |
 | `POST /api/pages/:page/move` | Moves it. Send `space`, `parent` and `before` |

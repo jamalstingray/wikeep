@@ -173,11 +173,38 @@ function follow(key: string) {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) for (const [key, timer] of [...late]) if (!timer) { late.delete(key); follow(key); } });
 
-let stream: EventSource | null = null;
+/** News over a socket, for connections that hold back an answer that never ends. It looks like an EventSource from the outside. */
+class SocketNews {
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onmessage: ((m: { data: string }) => void) | null = null;
+  private ws!: WebSocket;
+  private opened = false;
+  private wait = 1000;
+  constructor() { this.connect(); }
+  private connect() {
+    this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/stream`);
+    this.ws.onopen = () => { this.readyState = 1; this.opened = true; this.wait = 1000; this.onopen?.(); };
+    this.ws.onmessage = (m) => { for (const line of String(m.data).split('\n')) if (line.startsWith('data: ')) this.onmessage?.({ data: line.slice(6) }); };
+    this.ws.onclose = () => {
+      if (this.readyState === 2) return;
+      // Never let in means signed out. Cut off means trying again.
+      const refused = !this.opened;
+      this.opened = false;
+      this.readyState = refused ? 2 : 0;
+      this.onerror?.();
+      if (!refused) { setTimeout(() => { if (this.readyState !== 2) this.connect(); }, this.wait); this.wait = Math.min(this.wait * 2, 20_000); }
+    };
+  }
+  close() { this.readyState = 2; this.ws.close(); }
+}
+let stream: EventSource | SocketNews | null = null;
 export function stopListening() { stream?.close(); stream = null; }
 export function listen() {
   stream?.close();
-  stream = new EventSource('/api/stream');
+  // The free links from Cloudflare do not pass on what EventSource needs.
+  stream = location.hostname.endsWith('.trycloudflare.com') || keep.get<string>('news', '') === 'socket' ? new SocketNews() : new EventSource('/api/stream');
   let opened = false;
   stream.onopen = () => {
     set({ online: true });
@@ -192,7 +219,7 @@ export function listen() {
     loadMe().then((me) => { if (me.user && !me.mustTwoStep) again(); else set({ online: true, dialog: null }); }, again);
   };
   const trees = new Map<string, ReturnType<typeof setTimeout>>();
-  stream.onmessage = (m) => {
+  stream.onmessage = (m: { data: string }) => {
     const e = JSON.parse(m.data);
     if (e.type === 'tree') {
       const have = state.trees[e.space];

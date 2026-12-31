@@ -1,14 +1,14 @@
 import { ArrowDown, ArrowUp, Bell, BookOpen, ChartNoAxesColumn, ChevronRight, FileText, FolderInput, HeartPulse, House, LayoutTemplate, ListTodo, LogOut, Lock, Ellipsis, Plus, Network, Search, Settings, Sparkles, Trash2, X } from 'lucide';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { type Node, type Space, KEY, ago, api, attempt, count, go, keep, loadMe, loadTree, pagePath, set, state, t, toast, tx, use, useLoad } from './lib.ts';
+import { type Node, type Space, KEY, ago, api, attempt, count, go, keep, language, loadMe, loadTree, pagePath, set, state, t, toast, tx, use, useLoad } from './lib.ts';
 import { LockMark } from './limits.tsx';
 import { Avatar, Check, Choice, Dialog, Emoji, Field, Form, Icon, IconButton, Mark, Menu, close, confirmThen, editable, open, px } from './ui.tsx';
 
 const link = (path: string) => ({ href: path, onClick: (e: MouseEvent) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); go(path); } });
 export { link };
 
-export async function newPage(space: string, parent: string | null = null, extra: { title?: string; from?: string } = {}) {
-  const made = await attempt(() => api<{ id: string }>('/pages', { body: { space, parent, title: extra.title ?? 'Untitled', from: extra.from } }));
+export async function newPage(space: string, parent: string | null = null, extra: { title?: string; from?: string; fromTemplate?: boolean } = {}) {
+  const made = await attempt(() => api<{ id: string }>('/pages', { body: { space, parent, title: extra.title ?? 'Untitled', from: extra.from, ...(extra.fromTemplate ? { fromTemplate: true, locale: language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}) } }));
   if (made) { if (parent) openBranch(parent); go(`/p/${made.id}?edit`); }
 }
 export function askTemplate(space: string, parent: string | null = null) {
@@ -17,7 +17,7 @@ export function askTemplate(space: string, parent: string | null = null) {
     return (
       <Dialog title={t('Start from a template')}>
         {data?.length === 0 && <p>{t('There are no templates yet. Open any page and choose “Use as a template” from its menu.')}</p>}
-        <div class="rows">{data?.map((p) => <button type="button" class="row" key={p.id} onClick={() => { close(); void newPage(space, parent, { title: p.title, from: p.id }); }}><Emoji icon={p.icon} fallback={<Icon i={LayoutTemplate} />} /><span>{p.title}</span></button>)}</div>
+        <div class="rows">{data?.map((p) => <button type="button" class="row" key={p.id} onClick={() => { close(); void newPage(space, parent, { title: p.title, from: p.id, fromTemplate: true }); }}><Emoji icon={p.icon} fallback={<Icon i={LayoutTemplate} />} /><span>{p.title}</span></button>)}</div>
       </Dialog>
     );
   };
